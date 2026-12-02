@@ -1,0 +1,260 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HyperLink — Approve Agent B1 (Route 2)</title>
+<style>
+  body { font-family: system-ui, -apple-system, sans-serif; margin: 0 auto; max-width: 720px; padding: 16px; background: #0e1117; color: #e6e6e6; }
+  h1 { font-size: 20px; } h2 { font-size: 17px; margin-top: 28px; }
+  code, pre { font-family: ui-monospace, monospace; font-size: 12px; }
+  pre { background: #161b22; border: 1px solid #30363d; border-radius: 8px; padding: 10px; overflow-x: auto; white-space: pre-wrap; word-break: break-all; }
+  button { background: #238636; color: #fff; border: 0; border-radius: 8px; padding: 12px 18px; font-size: 16px; margin: 6px 0; cursor: pointer; }
+  button:disabled { background: #555; cursor: not-allowed; }
+  button.secondary { background: #1f6feb; }
+  .card { background: #161b22; border: 1px solid #30363d; border-radius: 10px; padding: 14px; margin-top: 16px; }
+  .ok { color: #3fb950; } .err { color: #f85149; } .warn { color: #d29922; }
+  .muted { color: #8b949e; font-size: 13px; }
+  .addr { word-break: break-all; }
+</style>
+</head>
+<body>
+<h1>HyperLink — Approve Agent B1</h1>
+<p class="muted">Route 2 (hand-built <code>approveAgent</code>) for master B only. This page approves <b>our pre-generated</b> agent address — it does <b>not</b> create a browser key like the app's "Enable Trading" dialog. No private key is ever requested or stored here; signing happens in your wallet. Approvals are free (off-chain signed action, no gas, no deposit).</p>
+
+<div class="card">
+  <h2>Step 1 — Connect master wallet B</h2>
+  <p>Master B (wallet 2): <code class="addr">0x5C88387901F0e7A9AE45C3d8DC90C1c00c8a4C99</code></p>
+  <button id="connectBtn">Connect wallet</button>
+  <p id="connStatus" class="muted">Not connected. Open this page in the Bitget Wallet DApp browser (Discover tab).</p>
+  <p id="chainStatus" class="muted"></p>
+  <button id="switchBtn" class="secondary" style="display:none">Switch to Arbitrum (chain 421614)</button>
+</div>
+
+<div class="card">
+  <h2>Step 2 — Approve B1 (trading)</h2>
+  <p>Agent: <code class="addr">0xd3fFb1395d6AfAca83852E43665f2F8720587647</code><br>Name: <code>hl-test-b1</code> · Permission: trading (default)</p>
+  <p class="muted">EIP-712 type signed: <code>HyperliquidTransaction:ApproveAgent(string hyperliquidChain, address agentAddress, string agentName, uint64 nonce)</code></p>
+  <pre id="payloadB1">Press "Sign &amp; approve B1" to build the payload (nonce = current time in ms).</pre>
+  <button id="signB1Btn" disabled>Sign &amp; approve B1</button>
+  <pre id="resultB1">No result yet.</pre>
+</div>
+
+<div class="card">
+  <h2>Notes</h2>
+  <ul class="muted">
+    <li>Endpoint: <code>POST https://api.hyperlink.xyz/exchange</code> with body <code>{action, nonce, signature, vaultAddress: null, expiresAfter: null}</code>.</li>
+    <li>Agent names are literal names, valid for 90 days. Agents can be revoked later (web app → Trading Agent → trash icon, free).</li>
+    <li>If a POST is rejected, the full request body is shown above the result so it can be re-sent another way — nothing is hidden.</li>
+  </ul>
+</div>
+
+<script>
+"use strict";
+const MASTER = "0x5C88387901F0e7A9AE45C3d8DC90C1c00c8a4C99";
+const API_URL = "https://api.hyperlink.xyz/exchange";
+const ARBITRUM_CHAIN_ID_HEX = "0x66eee"; // 421614
+const DOMAIN = {
+  name: "HyperliquidSignTransaction",
+  version: "1",
+  chainId: 421614,
+  verifyingContract: "0x0000000000000000000000000000000000000000"
+};
+const EIP712_DOMAIN = [
+  { name: "name", type: "string" },
+  { name: "version", type: "string" },
+  { name: "chainId", type: "uint256" },
+  { name: "verifyingContract", type: "address" }
+];
+const AGENTS = {
+  B1: {
+    agentAddress: "0xd3fFb1395d6AfAca83852E43665f2F8720587647",
+    agentName: "hl-test-b1",
+    types: [
+      { name: "hyperliquidChain", type: "string" },
+      { name: "agentAddress", type: "address" },
+      { name: "agentName", type: "string" },
+      { name: "nonce", type: "uint64" }
+    ]
+  }
+};
+
+let account = null;
+const $ = (id) => document.getElementById(id);
+
+function log(el, msg, cls) {
+  el.textContent = msg;
+  el.className = cls || "";
+}
+
+async function checkChain() {
+  try {
+    const chainId = await window.ethereum.request({ method: "eth_chainId" });
+    if (chainId && chainId.toLowerCase() === ARBITRUM_CHAIN_ID_HEX) {
+      log($("chainStatus"), "Network: Arbitrum (421614) — OK.", "ok");
+      $("switchBtn").style.display = "none";
+      return true;
+    }
+    log($("chainStatus"), "Network: " + chainId + " — the signature domain is Arbitrum chain 421614. Switch network before signing.", "warn");
+    $("switchBtn").style.display = "inline-block";
+    return false;
+  } catch (e) {
+    log($("chainStatus"), "Could not read chain id: " + (e && e.message ? e.message : e), "warn");
+    return false;
+  }
+}
+
+$("connectBtn").addEventListener("click", async () => {
+  if (!window.ethereum) {
+    log($("connStatus"), "ERROR: no injected wallet found (window.ethereum is missing). Open this page inside the Bitget Wallet DApp browser (Discover tab), not a plain browser.", "err");
+    return;
+  }
+  try {
+    const accounts = await window.ethereum.request({ method: "eth_requestAccounts" });
+    if (!accounts || !accounts.length) {
+      log($("connStatus"), "ERROR: no account returned.", "err");
+      return;
+    }
+    account = accounts[0];
+    if (account.toLowerCase() !== MASTER.toLowerCase()) {
+      log($("connStatus"), "REFUSED: connected address " + account + " is NOT master B (" + MASTER + "). Switch to wallet 2 in your wallet app and reconnect. Nothing was signed.", "err");
+      account = null;
+      return;
+    }
+    log($("connStatus"), "Connected as master B: " + account, "ok");
+    $("signB1Btn").disabled = false;
+    await checkChain();
+  } catch (e) {
+    log($("connStatus"), "Connect failed: " + (e && e.message ? e.message : e), "err");
+  }
+});
+
+$("switchBtn").addEventListener("click", async () => {
+  try {
+    await window.ethereum.request({ method: "wallet_switchEthereumChain", params: [{ chainId: ARBITRUM_CHAIN_ID_HEX }] });
+    await checkChain();
+  } catch (e) {
+    if (e && e.code === 4902) {
+      try {
+        await window.ethereum.request({
+          method: "wallet_addEthereumChain",
+          params: [{ chainId: ARBITRUM_CHAIN_ID_HEX, chainName: "Arbitrum One", nativeCurrency: { name: "Ether", symbol: "ETH", decimals: 18 }, rpcUrls: ["https://arb1.arbitrum.io/rpc"], blockExplorerUrls: ["https://arbiscan.io"] }]
+        });
+        await checkChain();
+      } catch (e2) {
+        log($("chainStatus"), "Could not add Arbitrum network: " + (e2 && e2.message ? e2.message : e2), "err");
+      }
+    } else {
+      log($("chainStatus"), "Network switch failed: " + (e && e.message ? e.message : e), "err");
+    }
+  }
+});
+
+function buildTypedData(key, nonce) {
+  const a = AGENTS[key];
+  const message = {
+    hyperliquidChain: "Mainnet",
+    agentAddress: a.agentAddress,
+    agentName: a.agentName,
+    nonce: nonce
+  };
+  if (a.permission) {
+    message.permission = a.permission;
+    message.ipWhitelist = "";
+  }
+  return {
+    domain: DOMAIN,
+    types: {
+      "HyperliquidTransaction:ApproveAgent": a.types,
+      "EIP712Domain": EIP712_DOMAIN
+    },
+    primaryType: "HyperliquidTransaction:ApproveAgent",
+    message: message
+  };
+}
+
+function buildAction(key, nonce) {
+  const a = AGENTS[key];
+  const action = {
+    type: "approveAgent",
+    agentAddress: a.agentAddress,
+    agentName: a.agentName,
+    nonce: nonce,
+    signatureChainId: "0x66eee",
+    hyperliquidChain: "Mainnet"
+  };
+  if (a.permission) action.permission = a.permission;
+  return action;
+}
+
+async function approve(key) {
+  const payloadEl = $("payloadB1");
+  const resultEl = $("resultB1");
+  const btnEl = $("signB1Btn");
+  if (!account) { log(resultEl, "Connect master wallet B first.", "err"); return; }
+  btnEl.disabled = true;
+  try {
+    const okChain = await checkChain();
+    if (!okChain) {
+      log(resultEl, "Switch to the Arbitrum network (421614) first, then press the button again. Nothing was signed.", "warn");
+      btnEl.disabled = false;
+      return;
+    }
+    const nonce = Date.now();
+    const typedData = buildTypedData(key, nonce);
+    const action = buildAction(key, nonce);
+    log(payloadEl, "EIP-712 payload to sign:\n" + JSON.stringify(typedData, null, 2) + "\n\nAction to POST:\n" + JSON.stringify(action, null, 2));
+    log(resultEl, "Waiting for signature in your wallet…", "muted");
+    const sigHex = await window.ethereum.request({
+      method: "eth_signTypedData_v4",
+      params: [account, JSON.stringify(typedData)]
+    });
+    const clean = sigHex.startsWith("0x") ? sigHex.slice(2) : sigHex;
+    // clean is 130 hex chars: r = [0,64), s = [64,128), v = [128,130)
+    let v = parseInt(clean.slice(128, 130), 16);
+    if (v < 27) v += 27;
+    const signature = { r: "0x" + clean.slice(0, 64), s: "0x" + clean.slice(64, 128), v: v };
+    const postBody = { action: action, nonce: nonce, signature: signature, vaultAddress: null, expiresAfter: null };
+    log(payloadEl, "EIP-712 payload signed:\n" + JSON.stringify(typedData, null, 2) + "\n\nPOST body sent:\n" + JSON.stringify(postBody, null, 2));
+    log(resultEl, "Signature received. POSTing to " + API_URL + " …", "muted");
+    let resp, text;
+    try {
+      resp = await fetch(API_URL, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(postBody)
+      });
+      text = await resp.text();
+    } catch (netErr) {
+      log(resultEl, "NETWORK ERROR while POSTing (page may be blocked from reaching the API): " + (netErr && netErr.message ? netErr.message : netErr) + "\n\nThe signature and full POST body are shown above — they can be sent with curl instead. Nothing was approved yet.", "err");
+      btnEl.disabled = false;
+      return;
+    }
+    let verdict = "HTTP " + resp.status + " " + resp.statusText + "\n" + text;
+    try {
+      const j = JSON.parse(text);
+      if (j.status === "ok") verdict = "APPROVED ✓\n" + verdict;
+      else verdict = "REJECTED (server response):\n" + verdict;
+    } catch (_) { /* non-JSON body: show verbatim */ }
+    log(resultEl, verdict, resp.ok ? "ok" : "err");
+  } catch (e) {
+    log(resultEl, "FAILED: " + (e && e.message ? e.message : e) + (e && e.code ? " (code " + e.code + ")" : "") + "\nNothing was approved.", "err");
+  } finally {
+    btnEl.disabled = false;
+  }
+}
+
+$("signB1Btn").addEventListener("click", () => approve("B1"));
+
+if (window.ethereum) {
+  window.ethereum.on && window.ethereum.on("accountsChanged", (accs) => {
+    if (!accs || !accs.length || accs[0].toLowerCase() !== MASTER.toLowerCase()) {
+      account = null;
+      $("signB1Btn").disabled = true;
+      log($("connStatus"), "Account changed / disconnected. Reconnect with master wallet B.", "warn");
+    }
+  });
+}
+</script>
+</body>
+</html>
